@@ -1,15 +1,15 @@
-from flask import Flask, render_template_string, request, redirect, url_for, flash, session
+from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 import sqlite3
-import hashlib
 from datetime import datetime
+import hashlib
 import os
 
 app = Flask(__name__)
-app.secret_key = 'your-secret-key-change-this'
+app.secret_key = 'your-secret-key-here'
 
-# Database setup
+# Database initialization
 def init_db():
-    conn = sqlite3.connect('employees.db')
+    conn = sqlite3.connect('employee_management.db')
     cursor = conn.cursor()
     
     # Users table for login
@@ -17,7 +17,21 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL
+            password TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    # Vendors table
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS vendors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT,
+            phone TEXT,
+            company TEXT,
+            rating TEXT DEFAULT 'good',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
     
@@ -25,15 +39,15 @@ def init_db():
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS employees (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            aadhar TEXT UNIQUE NOT NULL,
+            aadhar_number TEXT UNIQUE NOT NULL,
             name TEXT NOT NULL,
             email TEXT,
             phone TEXT,
-            department TEXT,
             position TEXT,
-            hire_date TEXT,
-            salary REAL,
-            status TEXT DEFAULT 'Active'
+            vendor_id INTEGER,
+            rating TEXT DEFAULT 'good',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (vendor_id) REFERENCES vendors (id)
         )
     ''')
     
@@ -42,605 +56,857 @@ def init_db():
         CREATE TABLE IF NOT EXISTS work_records (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             employee_id INTEGER,
-            company_name TEXT,
-            job_title TEXT,
-            start_date TEXT,
-            end_date TEXT,
+            company TEXT,
+            position TEXT,
+            start_date DATE,
+            end_date DATE,
             salary REAL,
-            description TEXT,
-            performance_rating INTEGER,
-            remarks TEXT,
-            created_at TEXT,
+            rating TEXT DEFAULT 'good',
+            notes TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (employee_id) REFERENCES employees (id)
         )
     ''')
     
-    # Create default admin user
+    # Insert default admin user
     cursor.execute("SELECT * FROM users WHERE username = 'admin'")
     if not cursor.fetchone():
-        password_hash = hashlib.sha256('admin123'.encode()).hexdigest()
-        cursor.execute("INSERT INTO users (username, password) VALUES (?, ?)", ('admin', password_hash))
+        hashed_password = hashlib.sha256('admin123'.encode()).hexdigest()
+        cursor.execute("INSERT INTO users (username, password) VALUES (?, ?)", 
+                      ('admin', hashed_password))
+    
+    # Insert sample vendors
+    cursor.execute("SELECT COUNT(*) FROM vendors")
+    if cursor.fetchone()[0] == 0:
+        sample_vendors = [
+            ('TechCorp Solutions', 'contact@techcorp.com', '9876543210', 'TechCorp', 'good'),
+            ('InnovatePlus', 'hr@innovateplus.com', '8765432109', 'InnovatePlus', 'average'),
+            ('BuildRight Ltd', 'info@buildright.com', '7654321098', 'BuildRight', 'bad')
+        ]
+        cursor.executemany("INSERT INTO vendors (name, email, phone, company, rating) VALUES (?, ?, ?, ?, ?)", 
+                          sample_vendors)
     
     conn.commit()
     conn.close()
 
-def hash_password(password):
-    return hashlib.sha256(password.encode()).hexdigest()
+def get_rating_color(rating):
+    """Return color class based on rating"""
+    rating_str = str(rating).lower() if rating else 'good'
+    if rating_str == 'good':
+        return 'success'
+    elif rating_str == 'average':
+        return 'warning'
+    else:
+        return 'danger'
 
-# HTML Templates
-LOGIN_TEMPLATE = '''
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Employee Management System - Login</title>
-    <style>
-        body { font-family: Arial, sans-serif; background-color: #f4f4f4; margin: 0; padding: 40px; }
-        .container { max-width: 400px; margin: 0 auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
-        h2 { text-align: center; color: #333; margin-bottom: 30px; }
-        .form-group { margin-bottom: 20px; }
-        label { display: block; margin-bottom: 5px; font-weight: bold; color: #555; }
-        input[type="text"], input[type="password"] { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 5px; font-size: 16px; }
-        button { width: 100%; padding: 12px; background-color: #007bff; color: white; border: none; border-radius: 5px; font-size: 16px; cursor: pointer; }
-        button:hover { background-color: #0056b3; }
-        .flash-message { padding: 10px; margin-bottom: 20px; border-radius: 5px; }
-        .flash-error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
-        .info { margin-top: 20px; padding: 15px; background-color: #d1ecf1; border-radius: 5px; font-size: 14px; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <h2>Employee Management System</h2>
-        {% with messages = get_flashed_messages() %}
-            {% if messages %}
-                {% for message in messages %}
-                    <div class="flash-message flash-error">{{ message }}</div>
-                {% endfor %}
-            {% endif %}
-        {% endwith %}
-        
-        <form method="POST">
-            <div class="form-group">
-                <label for="username">Username:</label>
-                <input type="text" id="username" name="username" required>
-            </div>
-            
-            <div class="form-group">
-                <label for="password">Password:</label>
-                <input type="password" id="password" name="password" required>
-            </div>
-            
-            <button type="submit">Login</button>
-        </form>
-        
-        <div class="info">
-            <strong>Demo Login:</strong><br>
-            Username: admin<br>
-            Password: admin123
-        </div>
-    </div>
-</body>
-</html>
-'''
-
-DASHBOARD_TEMPLATE = '''
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Employee Management Dashboard</title>
-    <style>
-        body { font-family: Arial, sans-serif; background-color: #f4f4f4; margin: 0; padding: 20px; }
-        .header { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
-        .container { max-width: 1200px; margin: 0 auto; }
-        .card { background: white; padding: 30px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; }
-        .options { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
-        .option-card { background: #007bff; color: white; padding: 40px; border-radius: 10px; text-align: center; text-decoration: none; transition: background-color 0.3s; }
-        .option-card:hover { background: #0056b3; text-decoration: none; color: white; }
-        .option-card h3 { margin: 0 0 10px 0; }
-        .option-card p { margin: 0; opacity: 0.9; }
-        .logout-btn { background-color: #dc3545; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; text-decoration: none; }
-        .logout-btn:hover { background-color: #c82333; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Employee Management Dashboard</h1>
-            <a href="{{ url_for('logout') }}" class="logout-btn">Logout</a>
-        </div>
-        
-        <div class="card">
-            <h2>Welcome to the Employee Management System</h2>
-            <p>Choose an option below to manage your employees:</p>
-            
-            <div class="options">
-                <a href="{{ url_for('add_employee') }}" class="option-card">
-                    <h3>Add Employee</h3>
-                    <p>Register a new employee or update existing records</p>
-                </a>
-                
-                <a href="{{ url_for('view_employees') }}" class="option-card">
-                    <h3>View Employees</h3>
-                    <p>Browse all registered employees and their details</p>
-                </a>
-            </div>
-        </div>
-    </div>
-</body>
-</html>
-'''
-
-ADD_EMPLOYEE_TEMPLATE = '''
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Add Employee</title>
-    <style>
-        body { font-family: Arial, sans-serif; background-color: #f4f4f4; margin: 0; padding: 20px; }
-        .container { max-width: 800px; margin: 0 auto; }
-        .header { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
-        .card { background: white; padding: 30px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; }
-        .form-group { margin-bottom: 20px; }
-        label { display: block; margin-bottom: 5px; font-weight: bold; color: #555; }
-        input[type="text"], input[type="email"], input[type="number"], input[type="date"], select, textarea { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 5px; font-size: 16px; box-sizing: border-box; }
-        textarea { height: 100px; resize: vertical; }
-        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-        button { padding: 12px 30px; background-color: #007bff; color: white; border: none; border-radius: 5px; font-size: 16px; cursor: pointer; margin-right: 10px; }
-        button:hover { background-color: #0056b3; }
-        .btn-secondary { background-color: #6c757d; }
-        .btn-secondary:hover { background-color: #5a6268; }
-        .flash-message { padding: 10px; margin-bottom: 20px; border-radius: 5px; }
-        .flash-error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
-        .flash-success { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
-        .flash-info { background-color: #d1ecf1; color: #0c5460; border: 1px solid #bee5eb; }
-        .employee-info { background-color: #f8f9fa; padding: 20px; border-radius: 5px; margin-bottom: 20px; }
-        .work-records { margin-top: 20px; }
-        .work-record { background-color: #f8f9fa; padding: 15px; border-radius: 5px; margin-bottom: 10px; border-left: 4px solid #007bff; }
-        .back-btn { background-color: #6c757d; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; text-decoration: none; }
-        .back-btn:hover { background-color: #5a6268; text-decoration: none; color: white; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Add Employee</h1>
-            <a href="{{ url_for('dashboard') }}" class="back-btn">Back to Dashboard</a>
-        </div>
-        
-        {% with messages = get_flashed_messages(with_categories=true) %}
-            {% if messages %}
-                {% for category, message in messages %}
-                    <div class="flash-message flash-{{ category }}">{{ message }}</div>
-                {% endfor %}
-            {% endif %}
-        {% endwith %}
-        
-        <div class="card">
-            <h2>Employee Registration</h2>
-            <form method="POST">
-                <div class="form-group">
-                    <label for="aadhar">Aadhar Number:</label>
-                    <input type="text" id="aadhar" name="aadhar" required pattern="[0-9]{12}" title="Please enter a valid 12-digit Aadhar number">
-                    <small>Enter 12-digit Aadhar number to check existing records</small>
-                </div>
-                
-                <button type="submit" name="action" value="check">Check Employee</button>
-            </form>
-        </div>
-        
-        {% if employee %}
-        <div class="card">
-            <h2>Existing Employee Found</h2>
-            <div class="employee-info">
-                <h3>{{ employee.name }}</h3>
-                <p><strong>Aadhar:</strong> {{ employee.aadhar }}</p>
-                <p><strong>Email:</strong> {{ employee.email }}</p>
-                <p><strong>Phone:</strong> {{ employee.phone }}</p>
-                <p><strong>Department:</strong> {{ employee.department }}</p>
-                <p><strong>Position:</strong> {{ employee.position }}</p>
-                <p><strong>Hire Date:</strong> {{ employee.hire_date }}</p>
-                <p><strong>Salary:</strong> ₹{{ employee.salary }}</p>
-                <p><strong>Status:</strong> {{ employee.status }}</p>
-            </div>
-            
-            {% if work_records %}
-            <div class="work-records">
-                <h3>Previous Work Records</h3>
-                {% for record in work_records %}
-                <div class="work-record">
-                    <h4>{{ record.job_title }} at {{ record.company_name }}</h4>
-                    <p><strong>Duration:</strong> {{ record.start_date }} to {{ record.end_date or 'Present' }}</p>
-                    <p><strong>Salary:</strong> ₹{{ record.salary }}</p>
-                    <p><strong>Job Description:</strong> {{ record.description }}</p>
-                    <p><strong>Performance Rating:</strong> {{ record.performance_rating }}/5</p>
-                    <p><strong>Remarks:</strong> {{ record.remarks }}</p>
-                    <p><strong>Record Created:</strong> {{ record.created_at }}</p>
-                </div>
-                {% endfor %}
-            </div>
-            {% else %}
-            <p>No work records found for this employee.</p>
-            {% endif %}
-        </div>
-        {% endif %}
-        
-        {% if show_form %}
-        <div class="card">
-            <h2>{{ 'Update Employee' if employee else 'New Employee Registration' }}</h2>
-            <form method="POST">
-                <input type="hidden" name="aadhar" value="{{ request.form.aadhar }}">
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="name">Full Name:</label>
-                        <input type="text" id="name" name="name" value="{{ employee.name if employee else '' }}" required>
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="email">Email:</label>
-                        <input type="email" id="email" name="email" value="{{ employee.email if employee else '' }}">
-                    </div>
-                </div>
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="phone">Phone:</label>
-                        <input type="text" id="phone" name="phone" value="{{ employee.phone if employee else '' }}">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="department">Department:</label>
-                        <select id="department" name="department">
-                            <option value="">Select Department</option>
-                            <option value="IT" {{ 'selected' if employee and employee.department == 'IT' else '' }}>IT</option>
-                            <option value="HR" {{ 'selected' if employee and employee.department == 'HR' else '' }}>HR</option>
-                            <option value="Finance" {{ 'selected' if employee and employee.department == 'Finance' else '' }}>Finance</option>
-                            <option value="Marketing" {{ 'selected' if employee and employee.department == 'Marketing' else '' }}>Marketing</option>
-                            <option value="Operations" {{ 'selected' if employee and employee.department == 'Operations' else '' }}>Operations</option>
-                        </select>
-                    </div>
-                </div>
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="position">Position:</label>
-                        <input type="text" id="position" name="position" value="{{ employee.position if employee else '' }}">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="hire_date">Hire Date:</label>
-                        <input type="date" id="hire_date" name="hire_date" value="{{ employee.hire_date if employee else '' }}">
-                    </div>
-                </div>
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="salary">Salary:</label>
-                        <input type="number" id="salary" name="salary" value="{{ employee.salary if employee else '' }}" step="0.01">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="status">Status:</label>
-                        <select id="status" name="status">
-                            <option value="Active" {{ 'selected' if employee and employee.status == 'Active' else '' }}>Active</option>
-                            <option value="Inactive" {{ 'selected' if employee and employee.status == 'Inactive' else '' }}>Inactive</option>
-                            <option value="On Leave" {{ 'selected' if employee and employee.status == 'On Leave' else '' }}>On Leave</option>
-                        </select>
-                    </div>
-                </div>
-                
-                <h3>Add Previous Work Record</h3>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="company_name">Company Name:</label>
-                        <input type="text" id="company_name" name="company_name">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="job_title">Job Title:</label>
-                        <input type="text" id="job_title" name="job_title">
-                    </div>
-                </div>
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="start_date">Start Date:</label>
-                        <input type="date" id="start_date" name="start_date">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="end_date">End Date:</label>
-                        <input type="date" id="end_date" name="end_date">
-                        <small>Leave blank if current job</small>
-                    </div>
-                </div>
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="work_salary">Salary in Previous Job:</label>
-                        <input type="number" id="work_salary" name="work_salary" step="0.01">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="performance_rating">Performance Rating (1-5):</label>
-                        <input type="number" id="performance_rating" name="performance_rating" min="1" max="5">
-                    </div>
-                </div>
-                
-                <div class="form-group">
-                    <label for="description">Job Description:</label>
-                    <textarea id="description" name="description" placeholder="Describe the role, responsibilities, and achievements..."></textarea>
-                </div>
-                
-                <div class="form-group">
-                    <label for="remarks">Remarks:</label>
-                    <textarea id="remarks" name="remarks" placeholder="Any additional remarks about performance, reason for leaving, etc..."></textarea>
-                </div>
-                
-                <button type="submit" name="action" value="save">{{ 'Update Employee' if employee else 'Save Employee' }}</button>
-                <button type="button" class="btn-secondary" onclick="window.location.href='{{ url_for('dashboard') }}'">Cancel</button>
-            </form>
-        </div>
-        {% endif %}
-    </div>
-</body>
-</html>
-'''
-
-VIEW_EMPLOYEES_TEMPLATE = '''
-<!DOCTYPE html>
-<html>
-<head>
-    <title>View Employees</title>
-    <style>
-        body { font-family: Arial, sans-serif; background-color: #f4f4f4; margin: 0; padding: 20px; }
-        .container { max-width: 1200px; margin: 0 auto; }
-        .header { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
-        .card { background: white; padding: 30px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; }
-        .back-btn { background-color: #6c757d; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; text-decoration: none; }
-        .back-btn:hover { background-color: #5a6268; text-decoration: none; color: white; }
-        .search-bar { margin-bottom: 20px; }
-        .search-bar input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 5px; font-size: 16px; box-sizing: border-box; }
-        .employee-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
-        .employee-card { background: #f8f9fa; padding: 20px; border-radius: 8px; border-left: 4px solid #007bff; }
-        .employee-card h3 { margin: 0 0 10px 0; color: #333; }
-        .employee-card p { margin: 5px 0; color: #666; }
-        .status-active { color: #28a745; font-weight: bold; }
-        .status-inactive { color: #dc3545; font-weight: bold; }
-        .status-on-leave { color: #ffc107; font-weight: bold; }
-        .no-employees { text-align: center; color: #666; padding: 40px; }
-        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 20px; }
-        .stat-card { background: #007bff; color: white; padding: 20px; border-radius: 8px; text-align: center; }
-        .stat-card h3 { margin: 0 0 10px 0; font-size: 2em; }
-        .stat-card p { margin: 0; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Employee Directory</h1>
-            <a href="{{ url_for('dashboard') }}" class="back-btn">Back to Dashboard</a>
-        </div>
-        
-        <div class="card">
-            <div class="stats">
-                <div class="stat-card">
-                    <h3>{{ employees|length }}</h3>
-                    <p>Total Employees</p>
-                </div>
-                <div class="stat-card">
-                    <h3>{{ employees|selectattr('status', 'equalto', 'Active')|list|length }}</h3>
-                    <p>Active Employees</p>
-                </div>
-                <div class="stat-card">
-                    <h3>{{ departments|length }}</h3>
-                    <p>Departments</p>
-                </div>
-            </div>
-            
-            <div class="search-bar">
-                <input type="text" id="searchInput" placeholder="Search employees by name, department, or Aadhar..." onkeyup="searchEmployees()">
-            </div>
-            
-            {% if employees %}
-            <div class="employee-grid" id="employeeGrid">
-                {% for employee in employees %}
-                <div class="employee-card" data-search="{{ (employee.name + ' ' + employee.department + ' ' + employee.aadhar + ' ' + employee.position)|lower }}">
-                    <h3>{{ employee.name }}</h3>
-                    <p><strong>Aadhar:</strong> {{ employee.aadhar }}</p>
-                    <p><strong>Department:</strong> {{ employee.department }}</p>
-                    <p><strong>Position:</strong> {{ employee.position }}</p>
-                    <p><strong>Email:</strong> {{ employee.email }}</p>
-                    <p><strong>Phone:</strong> {{ employee.phone }}</p>
-                    <p><strong>Hire Date:</strong> {{ employee.hire_date }}</p>
-                    <p><strong>Salary:</strong> ₹{{ employee.salary }}</p>
-                    <p><strong>Status:</strong> 
-                        <span class="status-{{ employee.status|lower|replace(' ', '-') }}">{{ employee.status }}</span>
-                    </p>
-                </div>
-                {% endfor %}
-            </div>
-            {% else %}
-            <div class="no-employees">
-                <h3>No employees found</h3>
-                <p>Start by adding your first employee!</p>
-            </div>
-            {% endif %}
-        </div>
-    </div>
-    
-    <script>
-        function searchEmployees() {
-            const searchInput = document.getElementById('searchInput');
-            const filter = searchInput.value.toLowerCase();
-            const employeeCards = document.querySelectorAll('.employee-card');
-            
-            employeeCards.forEach(card => {
-                const searchText = card.getAttribute('data-search');
-                if (searchText.includes(filter)) {
-                    card.style.display = 'block';
-                } else {
-                    card.style.display = 'none';
-                }
-            });
-        }
-    </script>
-</body>
-</html>
-'''
+def get_rating_display(rating):
+    """Return properly formatted rating for display"""
+    rating_str = str(rating).lower() if rating else 'good'
+    return rating_str.upper()
 
 @app.route('/')
-def login():
-    return render_template_string(LOGIN_TEMPLATE)
-
-@app.route('/', methods=['POST'])
-def login_post():
-    username = request.form['username']
-    password = request.form['password']
-    
-    conn = sqlite3.connect('employees.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM users WHERE username = ? AND password = ?", 
-                   (username, hash_password(password)))
-    user = cursor.fetchone()
-    conn.close()
-    
-    if user:
-        session['user_id'] = user[0]
-        session['username'] = user[1]
+def index():
+    if 'user_id' in session:
         return redirect(url_for('dashboard'))
-    else:
-        flash('Invalid username or password')
-        return render_template_string(LOGIN_TEMPLATE)
+    return redirect(url_for('login'))
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        username = request.form['username']
+        password = request.form['password']
+        hashed_password = hashlib.sha256(password.encode()).hexdigest()
+        
+        conn = sqlite3.connect('employee_management.db')
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM users WHERE username = ? AND password = ?", 
+                      (username, hashed_password))
+        user = cursor.fetchone()
+        conn.close()
+        
+        if user:
+            session['user_id'] = user[0]
+            session['username'] = username
+            flash('Login successful!', 'success')
+            return redirect(url_for('dashboard'))
+        else:
+            flash('Invalid username or password!', 'danger')
+    
+    return render_template('login.html')
+
+@app.route('/logout')
+def logout():
+    session.clear()
+    flash('You have been logged out!', 'info')
+    return redirect(url_for('login'))
 
 @app.route('/dashboard')
 def dashboard():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    return render_template_string(DASHBOARD_TEMPLATE)
+    
+    conn = sqlite3.connect('employee_management.db')
+    cursor = conn.cursor()
+    
+    # Get counts for dashboard
+    cursor.execute("SELECT COUNT(*) FROM employees")
+    total_employees = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT COUNT(*) FROM vendors")
+    total_vendors = cursor.fetchone()[0]
+    
+    cursor.execute("SELECT COUNT(*) FROM work_records")
+    total_records = cursor.fetchone()[0]
+    
+    conn.close()
+    
+    return render_template('dashboard.html', 
+                         total_employees=total_employees,
+                         total_vendors=total_vendors,
+                         total_records=total_records)
 
 @app.route('/add_employee', methods=['GET', 'POST'])
 def add_employee():
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
-    employee = None
-    work_records = []
-    show_form = False
-    
     if request.method == 'POST':
-        action = request.form.get('action')
-        aadhar = request.form.get('aadhar')
+        aadhar_number = request.form['aadhar_number']
+        name = request.form['name']
+        email = request.form['email']
+        phone = request.form['phone']
+        position = request.form['position']
+        vendor_id = request.form['vendor_id'] if request.form['vendor_id'] else None
+        rating = request.form['rating']
         
-        if action == 'check':
-            # Check if employee exists
-            conn = sqlite3.connect('employees.db')
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            
-            cursor.execute("SELECT * FROM employees WHERE aadhar = ?", (aadhar,))
-            employee = cursor.fetchone()
-            
-            if employee:
-                # Fetch work records
-                cursor.execute("SELECT * FROM work_records WHERE employee_id = ? ORDER BY created_at DESC", (employee['id'],))
-                work_records = cursor.fetchall()
-                flash('Employee found in database!', 'info')
-            else:
-                flash('Employee not found. You can register them below.', 'info')
-            
-            show_form = True
-            conn.close()
-            
-        elif action == 'save':
-            # Save employee data
-            conn = sqlite3.connect('employees.db')
-            cursor = conn.cursor()
-            
-            try:
-                # Check if employee exists
-                cursor.execute("SELECT id FROM employees WHERE aadhar = ?", (aadhar,))
-                existing_employee = cursor.fetchone()
-                
-                if existing_employee:
-                    # Update existing employee
-                    cursor.execute("""
-                        UPDATE employees SET name = ?, email = ?, phone = ?, department = ?, 
-                        position = ?, hire_date = ?, salary = ?, status = ?
-                        WHERE aadhar = ?
-                    """, (
-                        request.form['name'], request.form['email'], request.form['phone'],
-                        request.form['department'], request.form['position'], request.form['hire_date'],
-                        request.form['salary'], request.form['status'], aadhar
-                    ))
-                    employee_id = existing_employee[0]
-                    flash('Employee updated successfully!', 'success')
-                else:
-                    # Insert new employee
-                    cursor.execute("""
-                        INSERT INTO employees (aadhar, name, email, phone, department, position, hire_date, salary, status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        aadhar, request.form['name'], request.form['email'], request.form['phone'],
-                        request.form['department'], request.form['position'], request.form['hire_date'],
-                        request.form['salary'], request.form['status']
-                    ))
-                    employee_id = cursor.lastrowid
-                    flash('Employee added successfully!', 'success')
-                
-                # Add work record if provided
-                if request.form.get('company_name'):
-                    cursor.execute("""
-                        INSERT INTO work_records (employee_id, company_name, job_title, start_date, end_date, 
-                        salary, description, performance_rating, remarks, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        employee_id, request.form['company_name'], request.form['job_title'],
-                        request.form['start_date'], request.form['end_date'], request.form['work_salary'],
-                        request.form['description'], request.form['performance_rating'], 
-                        request.form['remarks'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                    ))
-                
-                conn.commit()
-                
-            except Exception as e:
-                flash(f'Error: {str(e)}', 'error')
-            
-            conn.close()
+        conn = sqlite3.connect('employee_management.db')
+        cursor = conn.cursor()
+        
+        # Check if employee already exists
+        cursor.execute("SELECT * FROM employees WHERE aadhar_number = ?", (aadhar_number,))
+        existing_employee = cursor.fetchone()
+        
+        if existing_employee:
+            flash('Employee with this Aadhar number already exists!', 'danger')
+        else:
+            cursor.execute('''
+                INSERT INTO employees (aadhar_number, name, email, phone, position, vendor_id, rating)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (aadhar_number, name, email, phone, position, vendor_id, rating))
+            conn.commit()
+            flash('Employee added successfully!', 'success')
+        
+        conn.close()
+        return redirect(url_for('add_employee'))
     
-    return render_template_string(ADD_EMPLOYEE_TEMPLATE, 
-                                employee=employee, 
-                                work_records=work_records, 
-                                show_form=show_form)
+    # Get vendors for dropdown
+    conn = sqlite3.connect('employee_management.db')
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, name FROM vendors ORDER BY name")
+    vendors = cursor.fetchall()
+    conn.close()
+    
+    return render_template('add_employee.html', vendors=vendors)
+
+@app.route('/check_employee/<aadhar_number>')
+def check_employee(aadhar_number):
+    if 'user_id' not in session:
+        return jsonify({'error': 'Unauthorized'}), 401
+    
+    conn = sqlite3.connect('employee_management.db')
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        SELECT e.*, v.name as vendor_name
+        FROM employees e
+        LEFT JOIN vendors v ON e.vendor_id = v.id
+        WHERE e.aadhar_number = ?
+    ''', (aadhar_number,))
+    employee = cursor.fetchone()
+    
+    if employee:
+        cursor.execute('''
+            SELECT * FROM work_records
+            WHERE employee_id = ?
+            ORDER BY start_date DESC
+        ''', (employee[0],))
+        work_records = cursor.fetchall()
+        
+        conn.close()
+        return jsonify({
+            'exists': True,
+            'employee': {
+                'id': employee[0],
+                'name': employee[2],
+                'email': employee[3],
+                'phone': employee[4],
+                'position': employee[5],
+                'vendor_name': employee[7] if employee[7] else 'No vendor',
+                'rating': employee[6],
+                'created_at': employee[8]
+            },
+            'work_records': [
+                {
+                    'company': record[2],
+                    'position': record[3],
+                    'start_date': record[4],
+                    'end_date': record[5],
+                    'salary': record[6],
+                    'rating': record[7],
+                    'notes': record[8]
+                }
+                for record in work_records
+            ]
+        })
+    else:
+        conn.close()
+        return jsonify({'exists': False})
 
 @app.route('/view_employees')
 def view_employees():
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
-    conn = sqlite3.connect('employees.db')
-    conn.row_factory = sqlite3.Row
+    conn = sqlite3.connect('employee_management.db')
     cursor = conn.cursor()
     
-    cursor.execute("SELECT * FROM employees ORDER BY name")
+    cursor.execute('''
+        SELECT e.*, v.name as vendor_name
+        FROM employees e
+        LEFT JOIN vendors v ON e.vendor_id = v.id
+        ORDER BY e.created_at DESC
+    ''')
     employees = cursor.fetchall()
+    conn.close()
     
-    cursor.execute("SELECT DISTINCT department FROM employees WHERE department IS NOT NULL AND department != ''")
-    departments = cursor.fetchall()
+    return render_template('view_employees.html', employees=employees, get_rating_color=get_rating_color, get_rating_display=get_rating_display)
+
+@app.route('/add_vendor', methods=['GET', 'POST'])
+def add_vendor():
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+    
+    if request.method == 'POST':
+        name = request.form['name']
+        email = request.form['email']
+        phone = request.form['phone']
+        company = request.form['company']
+        rating = request.form['rating']
+        
+        conn = sqlite3.connect('employee_management.db')
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            INSERT INTO vendors (name, email, phone, company, rating)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (name, email, phone, company, rating))
+        conn.commit()
+        conn.close()
+        
+        flash('Vendor added successfully!', 'success')
+        return redirect(url_for('add_vendor'))
+    
+    return render_template('add_vendor.html')
+
+@app.route('/view_vendors')
+def view_vendors():
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+    
+    conn = sqlite3.connect('employee_management.db')
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT * FROM vendors ORDER BY created_at DESC")
+    vendors = cursor.fetchall()
+    conn.close()
+    
+    return render_template('view_vendors.html', vendors=vendors, get_rating_color=get_rating_color, get_rating_display=get_rating_display)
+
+@app.route('/vendor_employees/<int:vendor_id>')
+def vendor_employees(vendor_id):
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+    
+    conn = sqlite3.connect('employee_management.db')
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT * FROM vendors WHERE id = ?", (vendor_id,))
+    vendor = cursor.fetchone()
+    
+    cursor.execute('''
+        SELECT * FROM employees
+        WHERE vendor_id = ?
+        ORDER BY created_at DESC
+    ''', (vendor_id,))
+    employees = cursor.fetchall()
     
     conn.close()
     
-    return render_template_string(VIEW_EMPLOYEES_TEMPLATE, 
-                                employees=employees, 
-                                departments=departments)
+    return render_template('vendor_employees.html', vendor=vendor, employees=employees, get_rating_color=get_rating_color, get_rating_display=get_rating_display)
 
-@app.route('/logout')
-def logout():
-    session.clear()
-    return redirect(url_for('login'))
+@app.route('/add_work_record/<int:employee_id>', methods=['GET', 'POST'])
+def add_work_record(employee_id):
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+    
+    if request.method == 'POST':
+        company = request.form['company']
+        position = request.form['position']
+        start_date = request.form['start_date']
+        end_date = request.form['end_date']
+        salary = request.form['salary']
+        rating = request.form['rating']
+        notes = request.form['notes']
+        
+        conn = sqlite3.connect('employee_management.db')
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            INSERT INTO work_records (employee_id, company, position, start_date, end_date, salary, rating, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (employee_id, company, position, start_date, end_date, salary, rating, notes))
+        conn.commit()
+        conn.close()
+        
+        flash('Work record added successfully!', 'success')
+        return redirect(url_for('view_employees'))
+    
+    conn = sqlite3.connect('employee_management.db')
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM employees WHERE id = ?", (employee_id,))
+    employee = cursor.fetchone()
+    conn.close()
+    
+    return render_template('add_work_record.html', employee=employee)
+
+# Template creation
+templates = {
+    'base.html': '''
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Employee Management System</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <style>
+        .rating-good { color: green; font-weight: bold; }
+        .rating-average { color: orange; font-weight: bold; }
+        .rating-bad { color: red; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+        <div class="container">
+            <a class="navbar-brand" href="{{ url_for('dashboard') }}">Employee Management</a>
+            {% if session.user_id %}
+            <div class="navbar-nav ms-auto">
+                <span class="navbar-text me-3">Welcome, {{ session.username }}</span>
+                <a class="nav-link" href="{{ url_for('logout') }}">Logout</a>
+            </div>
+            {% endif %}
+        </div>
+    </nav>
+
+    <div class="container mt-4">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ 'danger' if category == 'error' else category }} alert-dismissible fade show">
+                        {{ message }}
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </div>
+</body>
+</html>
+    ''',
+    
+    'login.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h3>Login</h3>
+            </div>
+            <div class="card-body">
+                <form method="POST">
+                    <div class="mb-3">
+                        <label for="username" class="form-label">Username</label>
+                        <input type="text" class="form-control" id="username" name="username" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="password" class="form-label">Password</label>
+                        <input type="password" class="form-control" id="password" name="password" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Login</button>
+                </form>
+                <div class="mt-3">
+                    <small class="text-muted">Default credentials: admin / admin123</small>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    ''',
+    
+    'dashboard.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-12">
+        <h1>Dashboard</h1>
+        <div class="row mt-4">
+            <div class="col-md-4">
+                <div class="card bg-primary text-white">
+                    <div class="card-body">
+                        <h5>Total Employees</h5>
+                        <h2>{{ total_employees }}</h2>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="card bg-success text-white">
+                    <div class="card-body">
+                        <h5>Total Vendors</h5>
+                        <h2>{{ total_vendors }}</h2>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="card bg-info text-white">
+                    <div class="card-body">
+                        <h5>Work Records</h5>
+                        <h2>{{ total_records }}</h2>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <div class="row mt-4">
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5>Employee Management</h5>
+                    </div>
+                    <div class="card-body">
+                        <a href="{{ url_for('add_employee') }}" class="btn btn-primary mb-2">Add Employee</a>
+                        <a href="{{ url_for('view_employees') }}" class="btn btn-info">View Employees</a>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5>Vendor Management</h5>
+                    </div>
+                    <div class="card-body">
+                        <a href="{{ url_for('add_vendor') }}" class="btn btn-success mb-2">Add Vendor</a>
+                        <a href="{{ url_for('view_vendors') }}" class="btn btn-warning">View Vendors</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    ''',
+    
+    'add_employee.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header">
+                <h3>Add Employee</h3>
+            </div>
+            <div class="card-body">
+                <form method="POST">
+                    <div class="mb-3">
+                        <label for="aadhar_number" class="form-label">Aadhar Number</label>
+                        <input type="text" class="form-control" id="aadhar_number" name="aadhar_number" required>
+                        <button type="button" class="btn btn-sm btn-outline-primary mt-2" id="checkEmployee">Check Employee</button>
+                    </div>
+                    <div class="mb-3">
+                        <label for="name" class="form-label">Name</label>
+                        <input type="text" class="form-control" id="name" name="name" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="email" class="form-label">Email</label>
+                        <input type="email" class="form-control" id="email" name="email">
+                    </div>
+                    <div class="mb-3">
+                        <label for="phone" class="form-label">Phone</label>
+                        <input type="text" class="form-control" id="phone" name="phone">
+                    </div>
+                    <div class="mb-3">
+                        <label for="position" class="form-label">Position</label>
+                        <input type="text" class="form-control" id="position" name="position">
+                    </div>
+                    <div class="mb-3">
+                        <label for="vendor_id" class="form-label">Vendor</label>
+                        <select class="form-control" id="vendor_id" name="vendor_id">
+                            <option value="">Select Vendor (Optional)</option>
+                            {% for vendor in vendors %}
+                                <option value="{{ vendor[0] }}">{{ vendor[1] }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="rating" class="form-label">Rating</label>
+                        <select class="form-control" id="rating" name="rating" required>
+                            <option value="good">Good (Green)</option>
+                            <option value="average">Average (Orange)</option>
+                            <option value="bad">Bad (Red)</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Add Employee</button>
+                    <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+                </form>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div id="employeeInfo" class="card" style="display: none;">
+            <div class="card-header">
+                <h5>Employee Information</h5>
+            </div>
+            <div class="card-body" id="employeeDetails">
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+$('#checkEmployee').click(function() {
+    var aadharNumber = $('#aadhar_number').val();
+    if (aadharNumber) {
+        $.get('/check_employee/' + aadharNumber, function(data) {
+            if (data.exists) {
+                var html = '<h6>Employee Found!</h6>';
+                html += '<p><strong>Name:</strong> ' + data.employee.name + '</p>';
+                html += '<p><strong>Email:</strong> ' + data.employee.email + '</p>';
+                html += '<p><strong>Phone:</strong> ' + data.employee.phone + '</p>';
+                html += '<p><strong>Position:</strong> ' + data.employee.position + '</p>';
+                html += '<p><strong>Vendor:</strong> ' + data.employee.vendor_name + '</p>';
+                html += '<p><strong>Rating:</strong> <span class="rating-' + data.employee.rating + '">' + data.employee.rating.toUpperCase() + '</span></p>';
+                
+                if (data.work_records.length > 0) {
+                    html += '<h6>Previous Work Records:</h6>';
+                    data.work_records.forEach(function(record) {
+                        html += '<div class="border p-2 mb-2">';
+                        html += '<p><strong>Company:</strong> ' + record.company + '</p>';
+                        html += '<p><strong>Position:</strong> ' + record.position + '</p>';
+                        html += '<p><strong>Duration:</strong> ' + record.start_date + ' to ' + (record.end_date || 'Present') + '</p>';
+                        html += '<p><strong>Salary:</strong> Rs.' + record.salary + '</p>';
+                        html += '<p><strong>Rating:</strong> <span class="rating-' + record.rating + '">' + record.rating.toUpperCase() + '</span></p>';
+                        if (record.notes) {
+                            html += '<p><strong>Notes:</strong> ' + record.notes + '</p>';
+                        }
+                        html += '</div>';
+                    });
+                }
+                
+                $('#employeeDetails').html(html);
+                $('#employeeInfo').show();
+            } else {
+                $('#employeeDetails').html('<p class="text-muted">Employee not found in database.</p>');
+                $('#employeeInfo').show();
+            }
+        });
+    }
+});
+</script>
+{% endblock %}
+    ''',
+    
+    'view_employees.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-12">
+        <div class="card">
+            <div class="card-header">
+                <h3>View Employees</h3>
+            </div>
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-striped">
+                        <thead>
+                            <tr>
+                                <th>Aadhar Number</th>
+                                <th>Name</th>
+                                <th>Email</th>
+                                <th>Phone</th>
+                                <th>Position</th>
+                                <th>Vendor</th>
+                                <th>Rating</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for employee in employees %}
+                            <tr>
+                                <td>{{ employee[1] }}</td>
+                                <td>{{ employee[2] }}</td>
+                                <td>{{ employee[3] }}</td>
+                                <td>{{ employee[4] }}</td>
+                                <td>{{ employee[5] }}</td>
+                                <td>{{ employee[8] or 'No vendor' }}</td>
+                                <td>
+                                    <span class="badge bg-{{ get_rating_color(employee[6]) }}">
+                                        {{ get_rating_display(employee[6]) }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <a href="{{ url_for('add_work_record', employee_id=employee[0]) }}" class="btn btn-sm btn-primary">Add Work Record</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    ''',
+    
+    'add_vendor.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h3>Add Vendor</h3>
+            </div>
+            <div class="card-body">
+                <form method="POST">
+                    <div class="mb-3">
+                        <label for="name" class="form-label">Name</label>
+                        <input type="text" class="form-control" id="name" name="name" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="email" class="form-label">Email</label>
+                        <input type="email" class="form-control" id="email" name="email">
+                    </div>
+                    <div class="mb-3">
+                        <label for="phone" class="form-label">Phone</label>
+                        <input type="text" class="form-control" id="phone" name="phone">
+                    </div>
+                    <div class="mb-3">
+                        <label for="company" class="form-label">Company</label>
+                        <input type="text" class="form-control" id="company" name="company">
+                    </div>
+                    <div class="mb-3">
+                        <label for="rating" class="form-label">Rating</label>
+                        <select class="form-control" id="rating" name="rating" required>
+                            <option value="good">Good (Green)</option>
+                            <option value="average">Average (Orange)</option>
+                            <option value="bad">Bad (Red)</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Add Vendor</button>
+                    <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    ''',
+    
+    'view_vendors.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-12">
+        <div class="card">
+            <div class="card-header">
+                <h3>View Vendors</h3>
+            </div>
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-striped">
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>Email</th>
+                                <th>Phone</th>
+                                <th>Company</th>
+                                <th>Rating</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for vendor in vendors %}
+                            <tr>
+                                <td>{{ vendor[1] }}</td>
+                                <td>{{ vendor[2] }}</td>
+                                <td>{{ vendor[3] }}</td>
+                                <td>{{ vendor[4] }}</td>
+                                <td>
+                                    <span class="badge bg-{{ get_rating_color(vendor[5]) }}">
+                                        {{ get_rating_display(vendor[5]) }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <a href="{{ url_for('vendor_employees', vendor_id=vendor[0]) }}" class="btn btn-sm btn-info">View Employees</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    ''',
+    
+    'vendor_employees.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-12">
+        <div class="card">
+            <div class="card-header">
+                <h3>Employees from {{ vendor[1] }}</h3>
+                <p class="mb-0">Rating: <span class="badge bg-{{ get_rating_color(vendor[5]) }}">{{ get_rating_display(vendor[5]) }}</span></p>
+            </div>
+            <div class="card-body">
+                {% if employees %}
+                <div class="table-responsive">
+                    <table class="table table-striped">
+                        <thead>
+                            <tr>
+                                <th>Aadhar Number</th>
+                                <th>Name</th>
+                                <th>Email</th>
+                                <th>Phone</th>
+                                <th>Position</th>
+                                <th>Rating</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for employee in employees %}
+                            <tr>
+                                <td>{{ employee[1] }}</td>
+                                <td>{{ employee[2] }}</td>
+                                <td>{{ employee[3] }}</td>
+                                <td>{{ employee[4] }}</td>
+                                <td>{{ employee[5] }}</td>
+                                <td>
+                                    <span class="badge bg-{{ get_rating_color(employee[6]) }}">
+                                        {{ get_rating_display(employee[6]) }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <a href="{{ url_for('add_work_record', employee_id=employee[0]) }}" class="btn btn-sm btn-primary">Add Work Record</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                <p class="text-muted">No employees found for this vendor.</p>
+                {% endif %}
+                <a href="{{ url_for('view_vendors') }}" class="btn btn-secondary">Back to Vendors</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    ''',
+    
+    'add_work_record.html': '''
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h3>Add Work Record for {{ employee[2] }}</h3>
+            </div>
+            <div class="card-body">
+                <form method="POST">
+                    <div class="mb-3">
+                        <label for="company" class="form-label">Company</label>
+                        <input type="text" class="form-control" id="company" name="company" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="position" class="form-label">Position</label>
+                        <input type="text" class="form-control" id="position" name="position" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="start_date" class="form-label">Start Date</label>
+                        <input type="date" class="form-control" id="start_date" name="start_date" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="end_date" class="form-label">End Date</label>
+                        <input type="date" class="form-control" id="end_date" name="end_date">
+                        <small class="form-text text-muted">Leave empty if currently working</small>
+                    </div>
+                    <div class="mb-3">
+                        <label for="salary" class="form-label">Salary</label>
+                        <input type="number" step="0.01" class="form-control" id="salary" name="salary">
+                    </div>
+                    <div class="mb-3">
+                        <label for="rating" class="form-label">Performance Rating</label>
+                        <select class="form-control" id="rating" name="rating" required>
+                            <option value="good">Good (Green)</option>
+                            <option value="average">Average (Orange)</option>
+                            <option value="bad">Bad (Red)</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="notes" class="form-label">Notes</label>
+                        <textarea class="form-control" id="notes" name="notes" rows="3"></textarea>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Add Work Record</button>
+                    <a href="{{ url_for('view_employees') }}" class="btn btn-secondary">Back to Employees</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+    '''
+}
+
+# Create templates directory and files
+import os
+os.makedirs('templates', exist_ok=True)
+
+for filename, content in templates.items():
+    with open(f'templates/{filename}', 'w', encoding='utf-8') as f:
+        f.write(content)
 
 if __name__ == '__main__':
     init_db()
     app.run(debug=True)
-else:
-    # For production deployment
-    init_db()
