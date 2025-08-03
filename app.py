@@ -5,89 +5,98 @@ import hashlib
 import os
 
 app = Flask(__name__)
-app.secret_key = 'your-secret-key-here'
+app.secret_key = os.environ.get('SECRET_KEY', 'your-secret-key-here')
 
 # Database initialization
 def init_db():
-    conn = sqlite3.connect('employee_management.db')
-    cursor = conn.cursor()
-    
-    # Users table for login
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    # Vendors table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS vendors (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            email TEXT,
-            phone TEXT,
-            company TEXT,
-            rating TEXT DEFAULT 'good',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    # Employees table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS employees (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            aadhar_number TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            email TEXT,
-            phone TEXT,
-            position TEXT,
-            vendor_id INTEGER,
-            rating TEXT DEFAULT 'good',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (vendor_id) REFERENCES vendors (id)
-        )
-    ''')
-    
-    # Work records table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS work_records (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            employee_id INTEGER,
-            company TEXT,
-            position TEXT,
-            start_date DATE,
-            end_date DATE,
-            salary REAL,
-            rating TEXT DEFAULT 'good',
-            notes TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (employee_id) REFERENCES employees (id)
-        )
-    ''')
-    
-    # Insert default admin user
-    cursor.execute("SELECT * FROM users WHERE username = 'admin'")
-    if not cursor.fetchone():
-        hashed_password = hashlib.sha256('admin123'.encode()).hexdigest()
-        cursor.execute("INSERT INTO users (username, password) VALUES (?, ?)", 
-                      ('admin', hashed_password))
-    
-    # Insert sample vendors
-    cursor.execute("SELECT COUNT(*) FROM vendors")
-    if cursor.fetchone()[0] == 0:
-        sample_vendors = [
-            ('TechCorp Solutions', 'contact@techcorp.com', '9876543210', 'TechCorp', 'good'),
-            ('InnovatePlus', 'hr@innovateplus.com', '8765432109', 'InnovatePlus', 'average'),
-            ('BuildRight Ltd', 'info@buildright.com', '7654321098', 'BuildRight', 'bad')
-        ]
-        cursor.executemany("INSERT INTO vendors (name, email, phone, company, rating) VALUES (?, ?, ?, ?, ?)", 
-                          sample_vendors)
-    
-    conn.commit()
-    conn.close()
+    try:
+        # Ensure database directory exists
+        os.makedirs(os.path.dirname('employee_management.db') if os.path.dirname('employee_management.db') else '.', exist_ok=True)
+        
+        conn = sqlite3.connect('employee_management.db')
+        cursor = conn.cursor()
+        
+        # Users table for login
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Vendors table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS vendors (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT,
+                phone TEXT,
+                company TEXT,
+                rating TEXT DEFAULT 'good',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Employees table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS employees (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                aadhar_number TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                email TEXT,
+                phone TEXT,
+                position TEXT,
+                vendor_id INTEGER,
+                rating TEXT DEFAULT 'good',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (vendor_id) REFERENCES vendors (id)
+            )
+        ''')
+        
+        # Work records table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS work_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                employee_id INTEGER,
+                company TEXT,
+                position TEXT,
+                start_date DATE,
+                end_date DATE,
+                salary REAL,
+                rating TEXT DEFAULT 'good',
+                notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (employee_id) REFERENCES employees (id)
+            )
+        ''')
+        
+        # Insert default admin user
+        cursor.execute("SELECT * FROM users WHERE username = 'admin'")
+        if not cursor.fetchone():
+            hashed_password = hashlib.sha256('admin123'.encode()).hexdigest()
+            cursor.execute("INSERT INTO users (username, password) VALUES (?, ?)", 
+                          ('admin', hashed_password))
+        
+        # Insert sample vendors
+        cursor.execute("SELECT COUNT(*) FROM vendors")
+        if cursor.fetchone()[0] == 0:
+            sample_vendors = [
+                ('TechCorp Solutions', 'contact@techcorp.com', '9876543210', 'TechCorp', 'good'),
+                ('InnovatePlus', 'hr@innovateplus.com', '8765432109', 'InnovatePlus', 'average'),
+                ('BuildRight Ltd', 'info@buildright.com', '7654321098', 'BuildRight', 'bad')
+            ]
+            cursor.executemany("INSERT INTO vendors (name, email, phone, company, rating) VALUES (?, ?, ?, ?, ?)", 
+                              sample_vendors)
+        
+        conn.commit()
+        conn.close()
+        print("Database initialized successfully!")
+        
+    except Exception as e:
+        print(f"Error initializing database: {e}")
+        raise
 
 def get_rating_color(rating):
     """Return color class based on rating"""
@@ -104,14 +113,25 @@ def get_rating_display(rating):
     rating_str = str(rating).lower() if rating else 'good'
     return rating_str.upper()
 
+def ensure_db_exists():
+    """Ensure database and tables exist before any database operation"""
+    if not os.path.exists('employee_management.db'):
+        init_db()
+
+# Initialize database when the module loads
+with app.app_context():
+    init_db()
+
 @app.route('/')
 def index():
+    ensure_db_exists()
     if 'user_id' in session:
         return redirect(url_for('dashboard'))
     return redirect(url_for('login'))
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
+    ensure_db_exists()
     if request.method == 'POST':
         username = request.form['username']
         password = request.form['password']
@@ -142,6 +162,7 @@ def logout():
 
 @app.route('/dashboard')
 def dashboard():
+    ensure_db_exists()
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
@@ -167,6 +188,7 @@ def dashboard():
 
 @app.route('/add_employee', methods=['GET', 'POST'])
 def add_employee():
+    ensure_db_exists()
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
@@ -210,6 +232,7 @@ def add_employee():
 
 @app.route('/check_employee/<aadhar_number>')
 def check_employee(aadhar_number):
+    ensure_db_exists()
     if 'user_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     
@@ -909,4 +932,8 @@ for filename, content in templates.items():
 
 if __name__ == '__main__':
     init_db()
-    app.run(debug=True)
+    port = int(os.environ.get('PORT', 5000))
+    app.run(host='0.0.0.0', port=port, debug=False)
+else:
+    # When running under WSGI (like Gunicorn on Render)
+    init_db()
